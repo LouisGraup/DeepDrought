@@ -111,6 +111,64 @@ par_plots <- lapply(param_names, function(parameter_name, param_title) {
 par_grid <- wrap_plots(par_plots, nrow = 2, ncol = 3)
 par_grid
 
+# par stats
+shapiro.test(par_irst$MAXROOTDEPTH)
+wilcox.test(par_ctr$MAXROOTDEPTH, par_irst$MAXROOTDEPTH)
+ks.test(par_ctr$MAXROOTDEPTH, par_irst$MAXROOTDEPTH)
+
+# posterior parameter differences
+par_sets <- list("Control" = par_ctr, "Irrigation stop" = par_irst,
+                 "Irrigation" = par_irr)
+par_contrasts <- tribble(
+  ~treatment_a,       ~treatment_b,
+  "Irrigation stop", "Control",
+  "Irrigation", "Control",
+  "Irrigation", "Irrigation stop"
+)
+
+summarize_posterior_difference <- function(x, y) {
+ 
+  delta <- as.vector(outer(x, y, FUN = "-"))
+  # Equal-tailed 95% interval; type = 1 uses empirical quantiles directly.
+  cri <- quantile(delta, probs = c(0.025, 0.975), type = 1, names = FALSE)
+  prob_gt_zero <- mean(delta > 0)
+  prob_lt_zero <- mean(delta < 0)
+  prob_eq_zero <- mean(delta == 0)
+
+  tibble(
+    mean_diff = mean(delta), median_diff = median(delta),
+    cri_lower = cri[1], cri_upper = cri[2],
+    prob_gt_zero = prob_gt_zero, prob_lt_zero = prob_lt_zero,
+    prob_eq_zero = prob_eq_zero,
+    posterior_tail_prob = min(1, 2 * min(mean(delta <= 0), mean(delta >= 0))),
+    cri_excludes_zero = cri[1] > 0 || cri[2] < 0
+  )
+}
+
+par_diff_summary <- map_dfr(param_names, function(parameter_name) {
+  pmap_dfr(par_contrasts, function(treatment_a, treatment_b) {
+    bind_cols(
+      tibble(parameter = parameter_name,
+             contrast = paste(treatment_a, "-", treatment_b)),
+      summarize_posterior_difference(par_sets[[treatment_a]][[parameter_name]],
+                                     par_sets[[treatment_b]][[parameter_name]])
+    )
+  })
+})
+
+par_diff_plot <- par_diff_summary %>%
+  mutate(parameter = factor(parameter, levels = param_names),
+         contrast = factor(contrast, levels = unique(par_diff_summary$contrast))) %>%
+  ggplot(aes(x = median_diff, y = contrast)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_segment(aes(x = cri_lower, xend = cri_upper, yend = contrast)) +
+  geom_point(size = 2) +
+  facet_wrap(~parameter, scales = "free_x", ncol = 3) +
+  labs(x = "Parameter difference (median and 95% credible interval)", y = NULL) +
+  theme_bw()
+par_diff_plot
+
+
 ## model output
 flux_ctr = read_csv("../../Code/Julia/LWFBoutput/Pfyn_ctr_legacy_flux_output.csv")
 soil_ctr = read_csv("../../Code/Julia/LWFBoutput/Pfyn_ctr_legacy_soil_output.csv")
@@ -229,7 +287,7 @@ swc_model_10_80_best = swc_model_10_80 |>
 
 ctr_swc_met = obj_fun_swc(filter(swc_model_10_80_best, scen=="Control"), filter(obs_swc, scen=="Control"))
 irst_swc_met = obj_fun_swc(filter(swc_model_10_80_best, scen=="Irrigation stop"), filter(obs_swc, scen=="Irrigation stop"))
-irr_swp_met = obj_fun_swc(filter(swp_model_10_80_best, scen=="Irrigation"), filter(obs_swp, scen=="Irrigation"))
+irr_swc_met = obj_fun_swc(filter(swc_model_10_80_best, scen=="Irrigation"), filter(obs_swc, scen=="Irrigation"))
 
 swc_model_10_80_best$depth_fact = factor(swc_model_10_80_best$depth, levels=c(10, 80), labels=c("10 cm", "80 cm"))
 obs_swc$depth_fact = factor(obs_swc$depth, levels=c(10, 80), labels=c("10 cm", "80 cm"))
