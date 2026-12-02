@@ -29,10 +29,6 @@ end
     # up-scaled sap flow data
     obs_sap = CSV.read("../../Data/Pfyn/Pfyn_trans_2011_17.csv", DataFrame);
 
-    # isotope data
-    obs_soil_iso = CSV.read("../../Data/Pfyn/Pfyn_insitu_soil_iso.csv", DataFrame);
-    obs_xy_iso = CSV.read("../../Data/Pfyn/Pfyn_insitu_xylem_iso.csv", DataFrame);
-
     # separate control and irrigation scenarios
     obs_swc_ctr = obs_swc[obs_swc.meta .== "control", :]; # select control treatment
     select!(obs_swc_ctr, :date, :depth, :VWC); # remove extra columns
@@ -45,14 +41,6 @@ end
     sort!(obs_swp_ctr, :date); # sort by date
     
     obs_sap_ctr = obs_sap[obs_sap.scen .== "Control", :]; # select control treatment
-
-    obs_soil_iso_ctr = obs_soil_iso[obs_soil_iso.treatment .== "control", :]; # select control treatment
-    obs_soil_iso_ctr = select(obs_soil_iso_ctr, :date, :depth, :d18O); # remove extra columns
-    obs_soil_iso_ctr = unstack(obs_soil_iso_ctr, :date, :depth, :d18O); # reshape data
-    rename!(obs_soil_iso_ctr, [:date, :d18O_40cm, :d18O_20cm, :d18O_5cm]); # rename columns
-
-    obs_xy_iso_ctr = obs_xy_iso[obs_xy_iso.treatment .== "control", :]; # select control treatment
-    select!(obs_xy_iso_ctr, :date, :d18O); # remove extra columns
 end
 
 # objective function to compare model output to observed data
@@ -152,52 +140,6 @@ end
 
 end
 
-@everywhere function obj_fun_soil_iso(sim, obs)
-
-    # separate observed data into different depths and remove missing values
-    obs_5cm = dropmissing(obs[!, [:date, :d18O_5cm]]);
-    obs_20cm = dropmissing(obs[!, [:date, :d18O_20cm]]);
-    obs_40cm = dropmissing(obs[!, [:date, :d18O_40cm]]);
-    
-    # match simulated data to available dates for each depth
-    sim_5cm = sim[sim.dates .∈ [obs_5cm.date], :d18O_permil_50mm];
-    sim_20cm = sim[sim.dates .∈ [obs_20cm.date], :d18O_permil_200mm];
-    sim_40cm = sim[sim.dates .∈ [obs_40cm.date], :d18O_permil_400mm];
-
-    function RMSE(sim, obs)
-        # calculate Root Mean Square Error
-        rmse = sqrt(sum((obs .- sim).^2) / length(obs))
-        return rmse
-    end
-
-    # calculate RMSE
-    rmse5 = RMSE(sim_5cm, obs_5cm.d18O_5cm);
-    rmse20 = RMSE(sim_20cm, obs_20cm.d18O_20cm);
-    rmse40 = RMSE(sim_40cm, obs_40cm.d18O_40cm);
-
-    return rmse5, rmse20, rmse40
-end
-
-@everywhere function obj_fun_xy_iso(sim, obs)
-
-    # remove missing values
-    obs = dropmissing(obs);
-
-    # match simulated data to available dates
-    sim_xy = sim[sim.date .∈ [obs.date], :XYLEM_d18O];
-
-    function RMSE(sim, obs)
-        # calculate Root Mean Square Error
-        rmse = sqrt(sum((obs .- sim).^2) / length(obs))
-        return rmse
-    end
-
-    # calculate RMSE
-    rmse = RMSE(sim_xy, obs.d18O);
-
-    return rmse
-end
-
 @everywhere function sap_combine(sim, obs_sap)
     # sim is the LWFBrook90 simulation
     # obs is the observed soil water potential data
@@ -219,18 +161,6 @@ end
     z.date = Date.(z.dates);
     z.trans = z.cum_d_tran;
     select!(z, :date, :trans);
-    
-    return z
-end
-
-@everywhere function get_xy_iso(sim)
-    # retrieve xylem isotope data from sim
-    days = range(sim.ODESolution.prob.tspan...);
-    dates_out = LWFBrook90.RelativeDaysFloat2DateTime.(days,sim.parametrizedSPAC.reference_date);
-    
-    z = get_states(sim);
-    z.date = Date.(dates_out);
-    select!(z, :date, :XYLEM_d18O, :XYLEM_d2H);
     
     return z
 end
@@ -263,45 +193,39 @@ n = 1000; # number of parameter sets
 
 param = [
     # hydro parameters
-    ("DRAIN", 0.2, 0.33), # drainage (0, 1)
-    ("INFEXP", 0.75, 0.9), # infiltration exponent (0, 0.9)
-    ("IDEPTH_m", 0.5, 0.6), # infiltration depth (m) (0.05, 1.0)
-    # meteo parameters
-    #("ALB", 0.15, 0.3), # surface albedo (0.1, 0.3)
-    #("ALBSN", 0.4, 0.8), # snow surface albedo (0.4, 0.8)
+    ("DRAIN", 0.05, 1.0), # drainage (0, 1)
+    ("INFEXP", 0.25, 0.9), # infiltration exponent (0, 0.9)
+    ("IDEPTH_m", 0.2, 1.0), # infiltration depth (m) (0.05, 1.0)
     # soil parameters
-    ("RSSA", 240, 350), # soil resistance (20, 1000)
-    ("ths1", 0.58, 0.6), # theta_sat (0.15, 0.6)
-    ("thr1", 0.01, 0.03), # theta_res (0.0, 0.1)
-    ("ksat1", -0.3, 0.2), # additive factor on log10(k_sat) (-0.5, 0.5)
-    ("alpha1", 0.5, 0.75), # multiplier on alpha (0.5, 1.5)
-    ("npar1", 1.21, 1.245), # n (1.15, 1.3)
-    ("ths2", 0.21, 0.23), # theta_sat (0.15, 0.6)
-    ("thr2", 0.01, 0.0175), # theta_res (0.0, 0.1)
-    ("ksat2", -0.2, -0.05), # additive factor on log10(k_sat) (-0.5, 0.5)
-    ("alpha2", 0.9, 1.2), # multiplier on alpha (0.5, 1.5)
-    ("npar2", 1.22, 1.24), # n (1.15, 1.3)
-    ("ths3", 0.22, 0.235), # theta_sat (0.15, 0.6)
-    ("thr3", 0.0, 0.0025), # theta_res (0.0, 0.1)
-    ("ksat3", 0.1, 0.25), # additive factor on log10(k_sat) (-0.5, 0.5)
-    ("alpha3", 0.7, 0.9), # multiplier on alpha (0.5, 1.5)
-    ("npar3", 1.28, 1.3), # n (1.15, 1.3)
+    ("RSSA", 20, 1000), # soil resistance (20, 1000)
+    ("ths1", 0.3, 0.6), # theta_sat (0.15, 0.6)
+    ("thr1", 0.025, 0.1), # theta_res (0.0, 0.1)
+    ("ksat1", -0.8, 0.3), # additive factor on log10(k_sat) (-0.8, 0.8)
+    ("alpha1", 0.5, 1.3), # multiplier on alpha (0.5, 1.5)
+    ("npar1", 1.16, 1.27), # n (1.15, 1.3)
+    ("tort1", 0.5, 1.5), # multiplier on tortuosity (0.5, 1.5)
+    ("ths2", 0.15, 0.3), # theta_sat (0.15, 0.6)
+    ("thr2", 0.0, 0.06), # theta_res (0.0, 0.1)
+    ("ksat2", -0.8, 0.4), # additive factor on log10(k_sat) (-0.8, 0.8)
+    ("alpha2", 0.5, 1.4), # multiplier on alpha (0.5, 1.5)
+    ("npar2", 1.16, 1.29), # n (1.15, 1.3)
+    ("tort2", 0.7, 1.4), # multiplier on tortuosity (0.5, 1.5)
+    ("ths3", 0.15, 0.3), # theta_sat (0.15, 0.6)
+    ("thr3", 0.0, 0.05), # theta_res (0.0, 0.1)
+    ("ksat3", -0.7, 0.6), # additive factor on log10(k_sat) (-0.8, 0.8)
+    ("alpha3", 0.6, 1.5), # multiplier on alpha (0.5, 1.5)
+    ("npar3", 1.15, 1.29), # n (1.15, 1.3)
+    ("tort3", 0.5, 1.4), # multiplier on tortuosity (0.5, 1.5)
     # plant parameters
-    #("CINTRL", 0.1, 0.75), # interception storage capacity per unit LAI (0.05, 0.75)
-    ("FRINTLAI", 0.16, 0.2), # interception catch fraction per unit LAI (0.02, 0.2)
-    ("GLMAX", 0.005, 0.00655), # stomatal conductance (0.001, 0.02)
-    ("CVPD", 1.5, 2.2), # vpd sensitivity (0.5, 3)
-    ("R5", 80, 120), # radiation sensitivity (50, 200)
-    #("T1", 6, 12), # low temperature threshold (5, 15)
-    #("T2", 20, 35), # high temperature threshold (20, 35)
-    ("PSICR", -1.5, -1.47), # critical water potential (-3, -1)
-    ("FXYLEM", 0.1, 0.45), # aboveground xylem fraction (0.1, 0.5)
-    ("MXKPL", 10.0, 16.0), # maximum plant conductivity (7, 30)
-    #("MXRTLN", 2000, 4000), # maximum root length (2000, 4000)
-    #("VXYLEM_mm", 5.0, 80.0), # xylem volume (5, 80)
-    #("DISPERSIVITY_mm", 30.0, 50.0), # dispersivity coefficient (30, 50)
-    ("MAXROOTDEPTH", -2.0, -1.7), # max rooting depth (-2, -0.8)
-    ("BETAROOT", 0.965, 0.971) # beta root coefficient (0.9, 0.999)
+    ("FRINTLAI", 0.02, 0.17), # interception catch fraction per unit LAI (0.02, 0.2)
+    ("GLMAX", 0.001, 0.02), # stomatal conductance (0.001, 0.02)
+    ("CVPD", 0.5, 3.0), # vpd sensitivity (0.5, 3)
+    ("R5", 60, 150), # radiation sensitivity (50, 200)
+    ("PSICR", -1.7, -1.0), # critical water potential (-3, -1)
+    ("FXYLEM", 0.1, 0.5), # aboveground xylem fraction (0.1, 0.5)
+    ("MXKPL", 7.0, 20.0), # maximum plant conductivity (7, 30)
+    ("MAXROOTDEPTH", -10.0, -1.1), # max rooting depth (-2, -0.8)
+    ("BETAROOT", 0.90, 0.999) # beta root coefficient (0.9, 0.999)
 ];
 
 ### END USER INPUT ###
@@ -425,6 +349,16 @@ for i in 1:nsets
                 soil_set.npar_ = round.(value, sigdigits=5);
             end
         
+        elseif contains(name, "tort")
+            if soil_par_count > 1
+                # apply multiplier to tort_ for specific soil horizon
+                k = parse(Int, name[end]); # extract horizon number from name
+                soil_set.tort_[k] = round(soil_set.tort_[k] * value, sigdigits=4);
+            else
+                # apply multiplier to tort_ for each soil horizon
+                soil_set.tort_ = round.(soil_set.tort_ * value, sigdigits=4);
+            end
+        
         elseif name ∈ ["BETAROOT", "MAXROOTDEPTH"]
             # save index for later
             push!(root_dict, name => j);
@@ -479,12 +413,12 @@ end_index = Dates.value(end_date - ref_date);
         maxroot = round(param_sets[root_dict["MAXROOTDEPTH"], par_id], sigdigits=4);
 
         # run model with modified root distribution
-        model = loadSPAC(cal_dir, output_prefix, simulate_isotopes = true,
+        model = loadSPAC(cal_dir, output_prefix, simulate_isotopes = false,
         root_distribution = (beta = betaroot, z_rootMax_m=maxroot));
 
     else
         # run model with input files
-        model = loadSPAC(cal_dir, output_prefix, simulate_isotopes = true)
+        model = loadSPAC(cal_dir, output_prefix, simulate_isotopes = false)
     end
 
     # model set up
@@ -494,7 +428,7 @@ end_index = Dates.value(end_date - ref_date);
     try
         simulate!(sim);
     catch
-        return (par_id, fill(0, 4), fill(0, 2), fill(0, 4), fill(0, 4)) # skip if simulation fails
+        return (par_id, fill(0, 4), fill(0, 2), fill(0, 4)) # skip if simulation fails
     end
 
     ## retrieve model output
@@ -503,25 +437,14 @@ end_index = Dates.value(end_date - ref_date);
     z_theta = get_soil_(:theta, sim, depths_to_read_out_mm = [100, 800], days_to_read_out_d = 1:end_index);
     z_psi = get_soil_(:psi, sim, depths_to_read_out_mm = [100, 800], days_to_read_out_d = 1:end_index);
 
-    # isotopes
-    z_soil_iso = get_soil_(:d18O, sim, depths_to_read_out_mm = [50, 200, 400], days_to_read_out_d = 1:end_index);
-    z_xy_iso = get_xy_iso(sim);
-
     # add dates column
     dates_to_read_out = LWFBrook90.RelativeDaysFloat2DateTime.(1:end_index,sim.parametrizedSPAC.reference_date);
     z_theta.dates = Date.(dates_to_read_out);
     z_psi.dates = Date.(dates_to_read_out);
-    z_soil_iso.dates = Date.(dates_to_read_out);
-
+    
     swc_met = obj_fun_swc(z_theta, obs_swc_ctr)
     swp_met = obj_fun_swp(z_psi, obs_swp_ctr)
     
-    # isotopes
-    iso_soil_met = obj_fun_soil_iso(z_soil_iso, obs_soil_iso_ctr);
-    iso_xy_rmse = obj_fun_xy_iso(z_xy_iso, obs_xy_iso_ctr);
-
-    iso_met = [iso_soil_met..., iso_xy_rmse];
-
     # transpiration
     sap_comp = sap_combine(sim, obs_sap_ctr);
     sap_cor = obs_fun_sap(sap_comp);
@@ -537,7 +460,7 @@ end_index = Dates.value(end_date - ref_date);
 
     tr_met = [sap_cor, sap_nse, max_trans, mean_ann_trans];
 
-    return (par_id, swc_met, swp_met, iso_met, tr_met)
+    return (par_id, swc_met, swp_met, tr_met)
 
 end
 
@@ -549,18 +472,10 @@ results = pmap(i -> run_calibration(i), 1:nsets);
 metrics = DataFrame(scen = Int[],
     swc_nse10 = Float64[],
     swc_rmse10 = Float64[],
-    #swc_nse40 = Float64[],
-    #swc_rmse40 = Float64[],
-    #swc_nse60 = Float64[],
-    #swc_rmse60 = Float64[],
     swc_nse80 = Float64[],
     swc_rmse80 = Float64[],
     swp_nse10 = Float64[],
     swp_nse80 = Float64[],
-    iso_rmse5 = Float64[],
-    iso_rmse20 = Float64[],
-    iso_rmse40 = Float64[],
-    iso_rmse_xy = Float64[],
     trans_cor = Float64[], 
     trans_nse = Float64[], 
     max_trans = Float64[], 
@@ -569,8 +484,8 @@ metrics = DataFrame(scen = Int[],
 # loop through results
 for res in results
     # retrieve scenario, parameter id, and metrics
-    par_id, swc, swp, iso, sap = res;
-    row = [par_id, swc..., swp..., iso..., sap...];
+    par_id, swc, swp, sap = res;
+    row = [par_id, swc..., swp..., sap...];
     push!(metrics, row);
 end
 
