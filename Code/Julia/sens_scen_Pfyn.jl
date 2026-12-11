@@ -21,25 +21,27 @@ end
 # function to filter metrics for behavioral runs
 function behavioral_met(met)
     # control metrics
-    return met[met.swc_nse10 .> 0.45 .&& 
-               met.swc_nse80 .> 0.45 .&&
-               met.swp_nse10 .> 0.45 .&&
-               met.swp_nse80 .> 0.45 .&&
-               met.trans_cor .> 0.6, :]
+    return met[met.swc_nse10 .> 0.65 .&& 
+               met.swc_nse80 .> 0.55 .&&
+               met.swp_nse10 .> 0.55 .&&
+               met.swp_nse80 .> 0.5 .&&
+               met.max_trans .< 5.0 .&&
+               met.trans_cor .> 0.7, :]
 
     # irrigation metrics
-    #= return met[met.swc_nse10 .> -0.5 .&& 
-               met.swc_nse80 .> -0.6 .&&
-               met.swp_nse10 .> -0.5 .&&
-               met.swp_nse80 .> -0.6 .&&
+    #= return met[met.swc_nse10 .> -0.1 .&& 
+               met.swc_nse80 .> -0.2 .&&
+               met.swp_nse10 .> -0.2 .&&
+               met.swp_nse80 .> -0.5 .&&
                met.trans_cor .> 0.8, :] =#
 
     # irr stop metrics
-    #= return met[met.swc_nse10 .> 0.5 .&& 
-               met.swc_nse80 .> 0.4 .&&
-               met.swp_nse10 .> 0.4 .&&
-               met.swp_nse80 .> 0.4 .&&
-               met.trans_cor .> 0.6, :] =#
+    #= return met[met.swc_nse10 .> 0.6 .&& 
+               met.swc_nse80 .> 0.55 .&&
+               met.swp_nse10 .> 0.55 .&&
+               met.swp_nse80 .> 0.55 .&&
+               met.max_trans .< 5.0 .&&
+               met.trans_cor .> 0.65, :] =#
 end
 
 function behave(met)
@@ -169,12 +171,12 @@ function met_best_scen(met, metric=:swc_nse_com)
 end
 
 # calibration results
-met_ctr = CSV.read("LWFBcal_output/metrics_ctr_20261202.csv", DataFrame);
-met_irr = CSV.read("LWFBcal_output/metrics_irr_20261202.csv", DataFrame);
-met_irst = CSV.read("LWFBcal_output/metrics_irst_20261202.csv", DataFrame);
-par_ctr = CSV.read("LWFBcal_output/param_ctr_20261202.csv", DataFrame);
-par_irr = CSV.read("LWFBcal_output/param_irr_20261202.csv", DataFrame);
-par_irst = CSV.read("LWFBcal_output/param_irst_20261202.csv", DataFrame);
+met_ctr = CSV.read("LWFBcal_output/metrics_ctr_20261207.csv", DataFrame);
+met_irr = CSV.read("LWFBcal_output/metrics_irr_20261207.csv", DataFrame);
+met_irst = CSV.read("LWFBcal_output/metrics_irst_20261207.csv", DataFrame);
+par_ctr = CSV.read("LWFBcal_output/param_ctr_20261207.csv", DataFrame);
+par_irr = CSV.read("LWFBcal_output/param_irr_20261207.csv", DataFrame);
+par_irst = CSV.read("LWFBcal_output/param_irst_20261207.csv", DataFrame);
 
 # filter out scenarios which produced an error
 met_ctr = filter_error(met_ctr);
@@ -214,7 +216,7 @@ density_plot(met_ctr_good)
 density_plot(met_irr_good)
 density_plot(met_irst_good)
 
-describe(met_irr_good)
+describe(met_ctr_good)
 
 # compare metrics across depths
 met_plot(met_ctr_good, :swc_nse10, :swc_nse80)
@@ -288,7 +290,7 @@ ks_stat_ctr, ks_plots_ctr = KS_plot(par_ctr, met_ctr);
 ks_stat_irr, ks_plots_irr = KS_plot(par_irr, met_irr);
 ks_stat_irst, ks_plots_irst = KS_plot(par_irst, met_irst);
 
-plot(ks_plots_irr..., size=(1000,1000), layout=(6,6), legend=false, titlefontsize=8, guidefontsize=6)
+plot(ks_plots_ctr..., size=(1000,1000), layout=(6,6), legend=false, titlefontsize=8, guidefontsize=6)
 # behavioral is blue, non-behavioral is red
 
 
