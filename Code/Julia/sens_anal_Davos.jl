@@ -156,6 +156,9 @@ describe(met_good)
 
 density_plot(met_good)
 
+# select the 100 best behavioral parameter sets by combined metric
+met_top100 = first(sort(met_good, :met_com; rev=true), 100);
+par_top100 = par[met_top100.scen, :];
 
 # compare metrics across depths
 met_plot(met_good, [:swp_nse15, :swp_nse50, :swp_nse80], [:swp_nse50, :swp_nse80, :swp_nse15])

@@ -3,7 +3,6 @@
 using CSV, DataFrames, DataFramesMeta, Dates, Statistics, RollingFunctions;
 using CairoMakie, AlgebraOfGraphics, CategoricalArrays, Chain;
 using Measures, Plots; gr()
-using LWFBrook90
 
 include("run_LWFB90_param.jl");
 
@@ -13,20 +12,20 @@ function NSE(sim, obs)
         return nse
 end
 
+# best parameter sets
+scen_best = 36370;
+par = CSV.read("LWFBcal_output/Davos_param_best.csv", DataFrame);
+par_best = par[par.scen .== scen_best, Not(:scen)][1,:];
+
 # input files
 input_path = "./LWFBinput/Davos/";
 input_prefix = "davos";
 
-model = loadSPAC(input_path, input_prefix; simulate_isotopes = true);
+sim = run_LWFB90_param(par_best, Date(2007, 1, 1), Date(2024, 12, 31), input_path, input_prefix, "LWFB_testrun/davos/");
 
-sim = setup(model);
-simulate!(sim);
-
-plotforcingandstates(sim)
-plotamounts(sim, :above_and_belowground, :showRWUcentroid)
-plotisotopes(sim, :d18O, (d18O = :auto, d2H = :auto), :showRWUcentroid)
-
-sim = run_LWFB90_param(par_best, Date(2007, 1, 1), Date(2024, 12, 31), "LWFBinput/Davos/", "davos", "LWFB_testrun/davos/");
+#plotforcingandstates(sim)
+#plotamounts(sim, :above_and_belowground, :showRWUcentroid)
+#plotisotopes(sim, :d18O, (d18O = :auto, d2H = :auto), :showRWUcentroid)
 
 # compare against flux tower ET
 flux = CSV.read("../../Data/Davos/Davos_ET.csv", DataFrame);
@@ -156,59 +155,104 @@ rwu.RWU, = get_RWU_centroid(sim);
 rwu.RWU_sm = runmean(rwu.RWU, 14);
 rwu.year = year.(rwu.date);
 
-draw(data(rwu[rwu.year .>= 2020, :])*
+draw(data(rwu[rwu.year .>= 2020 .&& rwu.year .< 2023, :])*
     (mapping(:date, :RWU)*visual(Scatter, markersize=6)+
     mapping(:date, :RWU_sm)*visual(Lines, color="red", linewidth=3)),
     scales(X = (; label=""), Y = (; label="Root Water Uptake Depth (mm)")))
 
 
-# isotopes
+# compare δ18O against the FB and HB observations
+iso_path = "../../Data/Davos/iso";
+iso_period = 2020 .<= year.(dates_out) .<= 2022;
+iso_rmse(obs, model) = sqrt(mean(abs2, obs .- model));
 
-# xylem isotopes
-xy_iso = get_states(sim);
-xy_iso.date = Date.(xy_iso.dates);
-select!(xy_iso, [:date, :XYLEM_d18O, :XYLEM_d2H]);
+# xylem
+xy_fb = CSV.read(joinpath(iso_path, "FB", "xylem_isotopes.csv"), DataFrame);
+select!(xy_fb, :Date => :date, :TreeID => :tree, :d18O);
+xy_fb.src .= "FB";
 
-# soil isotopes
-soil_iso = get_soil_([:d2H, :d18O], sim, depths_to_read_out_mm = swc_d, days_to_read_out_d = days);
+xy_hb = CSV.read(joinpath(iso_path, "HB", "Xylem_Water_Isotope_Davos_2020_2022.csv"), DataFrame;
+    types = Dict(:Date => Date), dateformat = "dd.mm.yyyy");
+select!(xy_hb, :Date => :date, :Tree => :tree, :Del_O_mean => :d18O);
+xy_hb.src .= "HB";
+
+# Average replicates first so each tree has equal weight on a sampling date.
+xy_tree = combine(groupby([xy_fb; xy_hb], [:src, :date, :tree]), :d18O => mean => :d18O);
+xy_obs = combine(groupby(xy_tree, [:src, :date]), :d18O => mean => :d18O, :d18O => std => :sd);
+xy_bars = filter(:sd => isfinite, xy_obs); # SD is undefined for a single tree.
+
+xy_iso = get_states(sim, days_to_read_out_d = days[iso_period]);
+select!(xy_iso, :dates => ByRow(Date) => :date, :XYLEM_d18O => :d18O);
+xy_iso.src .= "Model";
+
+draw(mapping(:date => "", :d18O => "Xylem δ¹⁸O (‰)", color = :src => "Source") *
+    (data(xy_iso) * visual(Lines) +
+     data(xy_bars) * mapping(:sd) * visual(CairoMakie.Errorbars, whiskerwidth=5) +
+     data(xy_obs) * visual(Scatter, markersize=6, alpha=0.6)))
+
+# RMSE in ‰, using model values only on observation dates.
+# Pooled rows give each matched FB or HB mean equal weight, not each dataset.
+xy_pairs = innerjoin(xy_obs, select(xy_iso, :date, :d18O => :model), on = :date);
+filter!(:model => (x -> !ismissing(x) && isfinite(x)), xy_pairs);
+xy_rmse = combine(groupby(xy_pairs, :src),
+    [:d18O, :model] => iso_rmse => :RMSE, nrow => :n_dates);
+push!(xy_rmse, (src = "Pooled", RMSE = iso_rmse(xy_pairs.d18O, xy_pairs.model),
+    n_dates = nrow(xy_pairs)));
+display(xy_rmse);
+
+# soil water: use FB bulk soil and the midpoints of HB sampling intervals
+soil_fb = CSV.read(joinpath(iso_path, "FB", "bulksoil_isotopes.csv"), DataFrame);
+select!(soil_fb, :Date => :date, :TreeID => :tree, :d18O,
+    :SampleDepth_cm => ByRow(d -> round(Int, 10*d)) => :depth_mm);
+soil_fb.src .= "FB";
+
+soil_hb = CSV.read(joinpath(iso_path, "HB", "Soil_Water_Isotope_Davos_2020_2022.csv"), DataFrame;
+    types = Dict(:Date => Date), dateformat = "dd.mm.yyyy");
+select!(soil_hb, :Date => :date, :Tree => :tree, :Del_O_mean => :d18O,
+    :Depth => ByRow(d -> 5 * sum(parse.(Int, split(d, " to ")))) => :depth_mm);
+soil_hb.src .= "HB";
+
+# Keep HB composite tree labels together as one sampling group.
+soil_tree = combine(groupby([soil_fb; soil_hb], [:src, :date, :depth_mm, :tree]), :d18O => mean => :d18O);
+soil_obs = combine(groupby(soil_tree, [:src, :date, :depth_mm]),
+    :d18O => mean => :d18O, :d18O => std => :sd);
+soil_bars = filter(:sd => isfinite, soil_obs);
+
+iso_depths = sort(unique(soil_obs.depth_mm));
+soil_iso = get_soil_(:d18O, sim, depths_to_read_out_mm = iso_depths, days_to_read_out_d = days[iso_period]);
 select!(soil_iso, Not(:time));
+rename!(soil_iso, string.(iso_depths));
+soil_iso.date = Date.(dates_out[iso_period]);
+soil_iso = stack(soil_iso, Not(:date), variable_name = :depth_mm, value_name = :d18O);
+soil_iso.depth_mm = parse.(Int, soil_iso.depth_mm);
+soil_iso.src .= "Model";
 
-# combined
-sim_iso = [xy_iso soil_iso];
+draw(mapping(:date => "", :d18O => "Soil water δ¹⁸O (‰)", color = :src => "Source",
+        layout = :depth_mm => nonnumeric => "Depth (mm)") *
+    (data(soil_iso) * visual(Lines) +
+     data(soil_bars) * mapping(:sd) * visual(CairoMakie.Errorbars, whiskerwidth=5) +
+     data(soil_obs) * visual(Scatter, markersize=5, alpha=0.6)),
+    figure = (; size=(1200, 800)))
 
-# plot xylem isotopes
-xy_iso_long = stack(xy_iso, Not(:date));
+soil_pairs = innerjoin(soil_obs, select(soil_iso, :date, :depth_mm, :d18O => :model),
+    on = [:date, :depth_mm]);
+filter!(:model => (x -> !ismissing(x) && isfinite(x)), soil_pairs);
+soil_depth_rmse = combine(groupby(soil_pairs, [:src, :depth_mm]),
+    [:d18O, :model] => iso_rmse => :RMSE, nrow => :n_dates);
+soil_depth_pooled = combine(groupby(soil_pairs, :depth_mm),
+    [:d18O, :model] => iso_rmse => :RMSE, nrow => :n_dates);
+soil_depth_pooled.src .= "Pooled";
+append!(soil_depth_rmse, soil_depth_pooled);
+display(sort!(soil_depth_rmse, [:src, :depth_mm]));
 
-draw(data(xy_iso_long[xy_iso_long.date .>= Date("2020-01-01"), :])*
-    mapping(:date, :value, color=:variable, row=:variable)*visual(Lines),
-    scales(Color=(; legend=false), X=(; label=""), Y = (; label="Xylem isotope value (‰)")),
-    facet = (; linkxaxes = :all, linkyaxes = :minimal))
-
-# plot soil isotopes
-soil_iso.date = Date.(dates_out);
-soil_iso_long = stack(soil_iso, Not(:date), variable_name = "depth");
-
-var = split.(soil_iso_long.depth, "_");
-var = reduce(hcat, var);
-iso = var[1,:];
-depth = var[3,:];
-
-soil_iso_long.iso = iso;
-soil_iso_long.depth = parse.(Int, strip.(depth, 'm'));
-
-soil_iso_wide = unstack(soil_iso_long, [:date, :depth], :iso, :value);
-
-# format x-axis ticks
-ticks = sim_iso[month.(sim_iso.date) .== 1 .&& day.(sim_iso.date) .== 1 .&& year.(sim_iso.date) .>= 2020, :date];
-aogticks = datetimeticks(ticks, Dates.format.(ticks, "Y"));
-
-draw(data(soil_iso_long[soil_iso_long.date .>= Date("2020-01-01"), :])*
-    mapping(:date, :value, color=:iso, col=:depth => nonnumeric, row=:iso)*
-    visual(Lines),
-    scales(X = (; label=""), Y= (; label="Isotope value (‰)")),
-    facet = (; linkxaxes = :all, linkyaxes = :minimal),
-    axis = (; xticks = aogticks),
-    figure = (; size=(1200, 600)))
+# Average observed and modeled values over the same matched depths on each date.
+soil_profile = combine(groupby(soil_pairs, [:src, :date]),
+    :d18O => mean => :d18O, :model => mean => :model);
+soil_profile_rmse = combine(groupby(soil_profile, :src),
+    [:d18O, :model] => iso_rmse => :RMSE, nrow => :n_dates);
+push!(soil_profile_rmse, (src = "Pooled", RMSE = iso_rmse(soil_profile.d18O, soil_profile.model),
+    n_dates = nrow(soil_profile)));
+display(soil_profile_rmse);
 
 # water balance
 
